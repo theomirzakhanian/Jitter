@@ -1,13 +1,43 @@
 # Release notes
 
-## Unreleased
+## v1.4.0 — 2026-12-08
 
-### Slide Border
+### Slide Border ([#1](https://github.com/theomirzakhanian/Jitter/issues/1))
 
 New **Slide > Border** popup chooses what fills the edges a slide or zoom-out
 exposes: **Off** (transparent, as before), **Repeat Edge**, **Tile** or
 **Mirror**. It also applies to RGB Split and Blur sampling. Off is the default,
 so existing comps render unchanged. Uses Twitch's original Border disk ID.
+
+### Master Speed works ([#3](https://github.com/theomirzakhanian/Jitter/issues/3))
+
+**Speed** now multiplies every operator's Twitches/sec: 100 keeps the rate you
+set, 200 twitches twice as often, 50 half as often, and 0 stops all twitching.
+The range now goes up to 500. The default stays 100, so saved comps keep their
+timing. **Master Amount** scales every operator's strength (50 halves the
+slide, 0 leaves the layer untouched); new tests now check this end to end.
+
+### Slide and Scale Motion Blur ([#4](https://github.com/theomirzakhanian/Jitter/issues/4))
+
+**Slide > Motion Blur** and **Scale > Motion Blur** now render. The value is the
+shutter as a percentage of one frame, centred on the frame: 100 blurs across a
+full frame of movement, 50 across half. Jitter samples the slide and zoom
+across the shutter and averages them, using more samples the further the layer
+travels, so still moments cost nothing extra. Works with every Border mode.
+Both default to 0, so existing comps render unchanged.
+
+### Validation
+
+Engine tests check that Master Amount scales linearly and that Speed rescales
+time exactly. The mocked AE pipeline checks Border modes, Master Amount,
+Speed 0 and both motion blurs in 8-bit and 16-bit output.
+
+### Known limitations
+
+An active Blur still overrides RGB Split. Spread is inactive at Direction
+0/360. Several advanced controls remain placeholders; Color, Light and Blur
+approximate Twitch. See the [README](README.md) for the full list.
+Automated/mocked checks do not replace testing in each AE version.
 
 ## v1.3.0 — 2026-09-12
 
@@ -46,8 +76,8 @@ The experimental Twitch-engine tests remain separate from the active renderer.
 
 ### Known limitations
 
-An active Blur still overrides RGB Split. Master Speed is inactive, and Spread
-is inactive at Direction 0/360. Several advanced controls remain placeholders;
+An active Blur still overrides RGB Split. Master Speed was inactive (fixed in
+v1.4.0), and Spread is inactive at Direction 0/360. Several advanced controls remain placeholders;
 Color, Light and Blur approximate Twitch. See the [README](README.md) for the
 full list. Automated/mocked checks do not replace testing in each AE version.
 
