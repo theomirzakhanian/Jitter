@@ -6,7 +6,7 @@ You do not need Xcode, the Adobe SDK, or a Reddit DM to use the release plugin.
 
 Open [the latest release](https://github.com/theomirzakhanian/Jitter/releases/latest)
 and expand **Assets** if necessary. Download
-**Jitter-v1.3.0-macOS-universal.zip**, or the newer version's similarly named zip.
+**Jitter-v1.4.0-macOS-universal.zip**, or the newer version's similarly named zip.
 
 The automatically generated **Source code (zip)** and **Source code (tar.gz)**
 files are for developers. They do not contain a ready-to-install Jitter.plugin.
@@ -83,7 +83,7 @@ Keep an older zip if you need to restore a previous render appearance.
 
 v1.3.0 changes existing RGB Split looks. Review saved comps before final export;
 see [release notes](CHANGELOG.md). A release filename alone does not tell you
-which bundle AE currently has installed: v1.3.0 embeds its version in the bundle.
+which bundle AE currently has installed: v1.3.0 and later embed their version in the bundle.
 
 ## Troubleshooting
 

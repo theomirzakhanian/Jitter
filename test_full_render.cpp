@@ -457,6 +457,23 @@ static double rgb_fixture(PF_EffectWorld &world, bool fill, int white) {
 	return separation / 3.0;
 }
 
+// Pixels whose red channel is neither empty nor full: the soft edge of the
+// white-square fixture. Motion blur turns a hard edge into a long ramp.
+static long count_midtones(const PF_EffectWorld *w) {
+	const bool deep = is_deep(w);
+	const double full = deep ? 32768.0 : 255.0;
+	long n = 0;
+	for (int y = 0; y < w->height; ++y) {
+		const uint8_t *row = reinterpret_cast<const uint8_t*>(w->data) + y * w->rowbytes;
+		for (int x = 0; x < w->width; ++x) {
+			const double r = deep ? reinterpret_cast<const PF_Pixel16*>(row)[x].red
+			                      : reinterpret_cast<const PF_Pixel*>(row)[x].red;
+			if (r > 0.08 * full && r < 0.92 * full) n++;
+		}
+	}
+	return n;
+}
+
 static RenderResult run_render(int width = 100, int height = 100,
                                const std::vector<ParamOverride> &overrides = {},
                                bool break_extent_hint = false,
@@ -833,6 +850,70 @@ int main() {
 				check(label, r.frac_transparent == 0.0, detail);
 			}
 		}
+	}
+
+	// ---- Issue #3: Master Amount and Master Speed reach the render ----
+	std::printf("\n-- Master Amount / Speed --\n");
+	{
+		auto exposed = [&](double amount, double speed) {
+			double sum = 0;
+			for (A_long t = 20; t < 50; t += 3) {
+				std::vector<ParamOverride> ovs = {
+					{AMOUNT_DISK_ID, 0, amount, false, 0},
+					{SPEED_DISK_ID, 0, speed, false, 0},
+					{ENABLE_SLIDE_DISK_ID, 1, 0.0, true, 0},
+					{SLIDE_AMOUNT_DISK_ID, 0, 20.0, false, 0},
+					{SLIDE_TWITCHES_DISK_ID, 0, 5.0, false, 0},
+				};
+				sum += run_render(640, 360, ovs, false, t).frac_transparent;
+			}
+			return sum / 10.0;
+		};
+		const double a100 = exposed(100, 100), a50 = exposed(50, 100), a0 = exposed(0, 100);
+		char detail[128];
+		std::snprintf(detail, sizeof(detail), "exposed: 100→%.3f 50→%.3f 0→%.3f", a100, a50, a0);
+		check("Master Amount 100 > 50 > 0 in rendered slide", a100 > a50 * 1.3 && a50 > 0.0, detail);
+		check("Master Amount 0 leaves the layer untouched", a0 == 0.0, detail);
+		const double s0 = exposed(100, 0);
+		std::snprintf(detail, sizeof(detail), "exposed at speed 0: %.3f", s0);
+		check("Master Speed 0 stops the slide", s0 == 0.0, detail);
+		const double s300 = exposed(100, 300);
+		std::snprintf(detail, sizeof(detail), "speed 100→%.3f 300→%.3f", a100, s300);
+		check("Master Speed 300 changes the render", std::fabs(s300 - a100) > 1e-3, detail);
+	}
+
+	// ---- Issue #4: Slide and Scale Motion Blur ----
+	std::printf("\n-- Motion Blur --\n");
+	for (bool deep : {false, true}) {
+		auto midtones = [&](int slide_mb_disk, double mb, bool scale) {
+			long sum = 0;
+			for (A_long t = 31; t < 41; ++t) {
+				std::vector<ParamOverride> ovs = {
+					{AMOUNT_DISK_ID, 0, 100.0, false, 0},
+					{ENABLE_SLIDE_DISK_ID, 1, 0.0, !scale, 0},
+					{SLIDE_AMOUNT_DISK_ID, 0, 20.0, false, 0},
+					{SLIDE_TWITCHES_DISK_ID, 0, 10.0, false, 0},
+					{ENABLE_SCALE_DISK_ID, 1, 0.0, scale, 0},
+					{SCALE_AMOUNT_DISK_ID, 0, 100.0, false, 0},
+					{SCALE_TWITCHES_DISK_ID, 0, 10.0, false, 0},
+					{slide_mb_disk, 0, mb, false, 0},
+				};
+				run_render(640, 360, ovs, false, t, true, deep);
+				sum += count_midtones(&g_output_world);
+			}
+			return sum;
+		};
+		char name[96], detail[128];
+		const long slide0 = midtones(SLIDE_MOTION_BLUR_DISK_ID, 0, false);
+		const long slide100 = midtones(SLIDE_MOTION_BLUR_DISK_ID, 100, false);
+		std::snprintf(name, sizeof(name), "%s Slide Motion Blur 100 streaks the edges", deep ? "16-bit" : "8-bit");
+		std::snprintf(detail, sizeof(detail), "midtone px: off=%ld on=%ld", slide0, slide100);
+		check(name, slide100 > slide0 * 3 + 100, detail);
+		const long scale0 = midtones(SCALE_MOTION_BLUR_DISK_ID, 0, true);
+		const long scale100 = midtones(SCALE_MOTION_BLUR_DISK_ID, 100, true);
+		std::snprintf(name, sizeof(name), "%s Scale Motion Blur 100 streaks the edges", deep ? "16-bit" : "8-bit");
+		std::snprintf(detail, sizeof(detail), "midtone px: off=%ld on=%ld", scale0, scale100);
+		check(name, scale100 > scale0 * 3 + 100, detail);
 	}
 
 	for (auto *buffer : g_world_buffers) delete buffer;

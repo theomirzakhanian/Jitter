@@ -19,7 +19,7 @@ animation, Smart Render and Multi-Frame Rendering support.
 ## Download and install
 
 1. Open the [latest release](https://github.com/theomirzakhanian/Jitter/releases/latest).
-2. Under **Assets**, download **`Jitter-v1.3.0-macOS-universal.zip`** (or the
+2. Under **Assets**, download **`Jitter-v1.4.0-macOS-universal.zip`** (or the
    newer version's similarly named zip). **Do not choose “Source code (zip)”:**
    that contains source files, not the compiled plugin.
 3. Unzip it and quit After Effects completely.
@@ -67,7 +67,7 @@ them.
 
 ## Compatibility and release status
 
-**v1.3.0 is a public release.** See [CHANGELOG.md](CHANGELOG.md) for changes and
+**v1.4.0 is a public release.** See [CHANGELOG.md](CHANGELOG.md) for changes and
 upgrade notes. The latest-release page is the canonical download; an aescripts
 listing is not currently offered here.
 
@@ -75,19 +75,21 @@ listing is not currently offered here.
 | --- | --- |
 | Platform | macOS; universal arm64 + x86_64 bundle |
 | After Effects | 2024 or newer is the project target |
-| macOS version | Bundle targets macOS 11+; your AE version may require a newer macOS |
+| macOS version | Bundle targets macOS 12+; your AE version may require a newer macOS |
 | Color depth | 8 and 16 bits per channel; 32-bit float rendering is not supported |
 | Windows | No Windows binary provided |
 
-The v1.3.0 checks cover the standalone engines, the mocked AE render pipeline
-(including RGB separation in 8/16-bit), and the universal release build. These
+The v1.4.0 checks cover the standalone engines, the mocked AE render pipeline
+(including RGB separation, Border modes and motion blur in 8/16-bit), and the
+universal release build. These
 checks do not establish compatibility with every AE/macOS combination.
 
 ## Opening projects and presets that used Twitch
 
 Jitter registers both `ADBE Jitter` and the legacy match name
-`Videocopilot Twitch`. Parameter order and disk IDs remain unchanged in v1.3.0
-so existing projects can resolve the effect and load their saved values.
+`Videocopilot Twitch`. Disk IDs remain unchanged through v1.4.0 (v1.4.0 adds Slide >
+Border on Twitch's original Border ID), so existing projects can resolve the
+effect and load their saved values.
 
 **Saved RGB Split looks change in v1.3.0**, including through the legacy Twitch
 registration: lowering Slide Amount no longer suppresses separation. Review
@@ -112,11 +114,9 @@ different random generator, and some controls remain approximate or inactive.
 - **An active Blur currently takes precedence over RGB Split.** Disable Blur
   on the same Jitter instance for RGB separation. This release does not change
   that limitation.
-- Master Speed is not used by the active engine.
 - Spread is not applied when Direction is 0 (or 360).
-- Slide/Scale Motion Blur, Scale Origin Randomize, Color Randomize and several
-  advanced Blur controls are present for parameter compatibility but not
-  implemented. Use Lens Blur does not select a lens-blur renderer.
+- Scale Origin Randomize, Color Randomize and several advanced Blur controls
+  are present for parameter compatibility but not implemented. Use Lens Blur does not select a lens-blur renderer.
 - Show Twitch Only is a debug view, not the original modulation overlay.
 - Color, Light and Blur do not reproduce the original Twitch algorithms.
 - The separate Twitch-compatible experimental value engine is not connected

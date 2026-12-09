@@ -123,6 +123,43 @@ int main() {
 		check("master.amount=0 → split_r_x == 0",   o.split_r_x == 0.0);
 	}
 
+	// ---- Master Amount scales linearly (issue #3) ----
+	{
+		Config full = c;
+		Config half = c;  half.master.amount = 50.0;
+		bool linear = true;
+		for (int i = 0; i < 50; i++) {
+			const double t = 0.137 + i * 0.071;
+			const Output a = Evaluate(full, t), b = Evaluate(half, t);
+			if (std::fabs(b.slide_x - 0.5 * a.slide_x) > 1e-9 ||
+			    std::fabs(b.slide_y - 0.5 * a.slide_y) > 1e-9 ||
+			    std::fabs((b.scale - 1.0) - 0.5 * (a.scale - 1.0)) > 1e-9) linear = false;
+		}
+		check("master.amount=50 halves slide and scale", linear);
+	}
+
+	// ---- Master Speed multiplies the twitch rate (issue #3) ----
+	{
+		Config fast = c;  fast.master.speed = 200.0;
+		Config slow = c;  slow.master.speed =  50.0;
+		bool doubled = true, halved = true;
+		for (int i = 0; i < 50; i++) {
+			const double t = 0.113 + i * 0.053;
+			const Output ref2 = Evaluate(c, 2.0 * t), f = Evaluate(fast, t);
+			if (std::fabs(f.slide_x - ref2.slide_x) > 1e-9 || std::fabs(f.scale - ref2.scale) > 1e-9)
+				doubled = false;
+			const Output ref_h = Evaluate(c, 0.5 * t), h = Evaluate(slow, t);
+			if (std::fabs(h.slide_x - ref_h.slide_x) > 1e-9) halved = false;
+		}
+		check("master.speed=200 at t matches speed=100 at 2t", doubled);
+		check("master.speed=50 at t matches speed=100 at t/2", halved);
+
+		Config stop = c;  stop.master.speed = 0.0;
+		const Output o = Evaluate(stop, 1.234);
+		check("master.speed=0 stops all twitching",
+			o.slide_x == 0.0 && o.slide_y == 0.0 && o.scale == 1.0 && o.split_r_x == 0.0);
+	}
+
 	// ---- Slide channels are independent (XY vs RGB-split) ----
 	{
 		// Split 0 leaves every channel riding the coherent slide.

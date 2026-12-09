@@ -23,6 +23,7 @@
 #include "Jitter.h"
 #include "JitterEngine.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <cstdarg>
@@ -71,6 +72,13 @@ struct JitterPreRenderData {
 	A_long			slide_border;		// BORDER_*
 	bool			color_colorize;
 	bool			show_twitch_only;
+	// Motion blur re-evaluates the engine across the shutter in SmartRender,
+	// so keep what it needs: the config, the frame time and the shutters.
+	jitter::Config	cfg;
+	double			t_sec;
+	double			frame_sec;
+	double			slide_motion_blur;	// 0..100, shutter as % of a frame
+	double			scale_motion_blur;	// 0..100
 };
 
 static void DeleteJitterPreRenderData(void *p) {
@@ -187,30 +195,130 @@ struct RGBSplitInfo {
 // Inverse-mapped slide/scale with a border mode. Used instead of
 // transform_world whenever Border is not Off, because transform_world can
 // only leave the exposed area transparent.
+// Also used for Slide/Scale Motion Blur: then it holds several transforms
+// spread across the shutter and averages them per pixel.
+static const int MB_MAX_SAMPLES = 64;
+
+struct TransformSample {
+	double	inv_a, inv_d;	// 1 / scale
+	double	tx, ty;			// forward translation
+};
+
 struct TransformInfo {
 	const PF_EffectWorld	*src;
-	double					inv_a, inv_d;	// 1 / scale
-	double					tx, ty;			// forward translation
+	TransformSample			s[MB_MAX_SAMPLES];
+	int						n;				// samples in use, >= 1
 	A_long					border;			// BORDER_*
 };
 
+// Pixel-centre mapping so zoom stays centred on the origin.
+static inline void InverseMap(const TransformSample &t, A_long x, A_long y, double &sx, double &sy) {
+	sx = (x + 0.5 - t.tx) * t.inv_a - 0.5;
+	sy = (y + 0.5 - t.ty) * t.inv_d - 0.5;
+}
+
+// Averages the samples with premultiplied alpha, so transparent taps (Border
+// Off) fade the streak out instead of darkening it.
+template <typename Pixel, typename Chan, Pixel (*Sample)(const PF_EffectWorld*, double, double, A_long)>
+static inline Pixel TransformAverage(const TransformInfo *info, A_long x, A_long y) {
+	double sx, sy;
+	if (info->n <= 1) {
+		InverseMap(info->s[0], x, y, sx, sy);
+		return Sample(info->src, sx, sy, info->border);
+	}
+	double sa = 0, sr = 0, sg = 0, sb = 0;
+	for (int k = 0; k < info->n; k++) {
+		InverseMap(info->s[k], x, y, sx, sy);
+		const Pixel p = Sample(info->src, sx, sy, info->border);
+		sa += p.alpha;
+		sr += double(p.red) * p.alpha;
+		sg += double(p.green) * p.alpha;
+		sb += double(p.blue) * p.alpha;
+	}
+	Pixel out;
+	out.alpha = static_cast<Chan>(sa / info->n + 0.5);
+	if (sa > 0.0) {
+		out.red   = static_cast<Chan>(sr / sa + 0.5);
+		out.green = static_cast<Chan>(sg / sa + 0.5);
+		out.blue  = static_cast<Chan>(sb / sa + 0.5);
+	} else {
+		out.red = out.green = out.blue = 0;
+	}
+	return out;
+}
+
 static PF_Err TransformPixel8(void *refcon, A_long x, A_long y, PF_Pixel *in, PF_Pixel *out) {
 	(void)in;
-	const TransformInfo *info = static_cast<const TransformInfo*>(refcon);
-	// Pixel-centre mapping so zoom stays centred on the origin.
-	const double sx = (x + 0.5 - info->tx) * info->inv_a - 0.5;
-	const double sy = (y + 0.5 - info->ty) * info->inv_d - 0.5;
-	*out = SamplePixel8(info->src, sx, sy, info->border);
+	*out = TransformAverage<PF_Pixel, A_u_char, SamplePixel8>(
+		static_cast<const TransformInfo*>(refcon), x, y);
 	return PF_Err_NONE;
 }
 
 static PF_Err TransformPixel16(void *refcon, A_long x, A_long y, PF_Pixel16 *in, PF_Pixel16 *out) {
 	(void)in;
-	const TransformInfo *info = static_cast<const TransformInfo*>(refcon);
-	const double sx = (x + 0.5 - info->tx) * info->inv_a - 0.5;
-	const double sy = (y + 0.5 - info->ty) * info->inv_d - 0.5;
-	*out = SamplePixel16(info->src, sx, sy, info->border);
+	*out = TransformAverage<PF_Pixel16, A_u_short, SamplePixel16>(
+		static_cast<const TransformInfo*>(refcon), x, y);
 	return PF_Err_NONE;
+}
+
+// ===================================================================
+// Slide shaping — Direction/Spread and Tendency applied to the engine's
+// raw slide. Shared by SmartPreRender and the motion-blur samples.
+// ===================================================================
+struct SlideShape {
+	double	direction_deg;
+	double	spread_pct;
+	double	tendency_pct;
+};
+
+// Defensive NaN/inf guard — should never trip with our engine but cheap
+// insurance against any future regression that produces non-finite output.
+static void GuardOutput(jitter::Output &r) {
+	if (!std::isfinite(r.slide_x))     r.slide_x = 0.0;
+	if (!std::isfinite(r.slide_y))     r.slide_y = 0.0;
+	if (!std::isfinite(r.scale) || r.scale <= 0.0) r.scale = 1.0;
+	if (!std::isfinite(r.time_offset)) r.time_offset = 0.0;
+	if (!std::isfinite(r.split_r_x)) r.split_r_x = 0.0;
+	if (!std::isfinite(r.split_r_y)) r.split_r_y = 0.0;
+	if (!std::isfinite(r.split_g_x)) r.split_g_x = 0.0;
+	if (!std::isfinite(r.split_g_y)) r.split_g_y = 0.0;
+	if (!std::isfinite(r.split_b_x)) r.split_b_x = 0.0;
+	if (!std::isfinite(r.split_b_y)) r.split_b_y = 0.0;
+}
+
+static void ShapeSlide(jitter::Output &r, const SlideShape &sh) {
+	// Slide Direction + Spread: when Direction != 0, project the slide
+	// vector onto the direction axis and shrink the perpendicular component
+	// by Spread%.
+	if (sh.direction_deg > 0.0 && sh.direction_deg < 360.0) {
+		const double pi = 3.14159265358979323846;
+		double dir_rad = sh.direction_deg * (pi / 180.0);
+		double dx = std::cos(dir_rad);
+		double dy = std::sin(dir_rad);
+		double along = r.slide_x * dx + r.slide_y * dy;
+		double perp_x = r.slide_x - along * dx;
+		double perp_y = r.slide_y - along * dy;
+		double spread = sh.spread_pct / 100.0;
+		r.slide_x = along * dx + perp_x * spread;
+		r.slide_y = along * dy + perp_y * spread;
+	}
+
+	// Slide Tendency: 0 = linear (no change), higher = bias slide magnitude
+	// toward extremes (gives snappy pops vs gentle drift). Applied as a power
+	// curve on the normalized magnitude — exponent shrinks from 1.0 → 0.5
+	// across the [0..100] tendency range.
+	if (sh.tendency_pct > 0.0) {
+		const double SLIDE_MAX = 500.0;	// matches MAX_SLIDE_PIXELS in JitterEngine.cpp
+		double exp_pow = 1.0 - (sh.tendency_pct / 100.0) * 0.5;	// 1.0 → 0.5
+		auto bias = [&](double v) -> double {
+			double mag = std::fabs(v) / SLIDE_MAX;
+			if (mag <= 0.0) return 0.0;
+			double shaped = std::pow(mag, exp_pow);
+			return (v >= 0.0 ? 1.0 : -1.0) * shaped * SLIDE_MAX;
+		};
+		r.slide_x = bias(r.slide_x);
+		r.slide_y = bias(r.slide_y);
+	}
 }
 
 // ===================================================================
@@ -522,9 +630,10 @@ ParamsSetup(PF_InData *in_data, PF_OutData *out_data, PF_ParamDef *params[], PF_
 	ADD_FLOAT(STR(StrID_Amount), AMOUNT_MIN, AMOUNT_MAX, AMOUNT_DFLT,
 		PF_Precision_HUNDREDTHS, AMOUNT_DISK_ID);
 
-	// Master Speed (disk ID 1) — Twitch has this; engine currently ignores its value
-	// but the slot exists so saved Twitch projects deserialize cleanly.
-	ADD_FLOAT(STR(StrID_Speed), 0.0, 100.0, 100.0,
+	// Master Speed (disk ID 1) — percent of each operator's Twitches/sec.
+	// 100 = as set, 200 = twice as often, 0 = no twitching. Default stays 100
+	// so saved comps keep their timing; the range only grew past 100.
+	ADD_FLOAT(STR(StrID_Speed), 0.0, 500.0, 100.0,
 		PF_Precision_HUNDREDTHS, SPEED_DISK_ID);
 
 	// Enable group — alphabetical: Blur, Color, Light, Scale, Slide, Time
@@ -721,6 +830,7 @@ SmartPreRender(PF_InData *in_data, PF_OutData *out_data, PF_PreRenderExtra *extr
 
 	// ---- Master ----
 	CHECK_F(AMOUNT_PARAM, cfg.master.amount);
+	CHECK_F(SPEED_PARAM,  cfg.master.speed);
 
 	// ---- Enable group ----
 	CHECK_B(ENABLE_SLIDE, cfg.slide.enabled);
@@ -747,7 +857,8 @@ SmartPreRender(PF_InData *in_data, PF_OutData *out_data, PF_PreRenderExtra *extr
 	CHECK_F(SLIDE_DIRECTION, slide_direction);
 	CHECK_F(SLIDE_SPREAD,    slide_spread);
 	CHECK_F(SLIDE_TENDENCY,  slide_tendency);
-	{ double t; CHECK_F(SLIDE_MOTION_BLUR, t); (void)t; }	// shutter-angle integration: M6+
+	double slide_motion_blur = 0;
+	CHECK_F(SLIDE_MOTION_BLUR, slide_motion_blur);
 	double slide_rgb_split_amt = 0;
 	CHECK_F(SLIDE_RGB_SPLIT, slide_rgb_split_amt);
 	cfg.slide_rgb_split = slide_rgb_split_amt;
@@ -769,7 +880,8 @@ SmartPreRender(PF_InData *in_data, PF_OutData *out_data, PF_PreRenderExtra *extr
 		ERR2(PF_CHECKIN_PARAM(in_data, &def));
 	}
 	{ double t; CHECK_F(SCALE_ORIGIN_RANDOMIZE, t); (void)t; }
-	{ double t; CHECK_F(SCALE_MOTION_BLUR, t);     (void)t; }
+	double scale_motion_blur = 0;
+	CHECK_F(SCALE_MOTION_BLUR, scale_motion_blur);
 	// Use Lens Blur lives in the Blur operator group in Twitch — read in Blur section below
 
 	// ---- Time ----
@@ -824,55 +936,13 @@ SmartPreRender(PF_InData *in_data, PF_OutData *out_data, PF_PreRenderExtra *extr
 	               static_cast<double>(in_data->time_scale);
 	jitter::Output result = jitter::Evaluate(cfg, t_sec);
 
-	// Defensive NaN/inf guard — should never trip with our engine but
-	// cheap insurance against any future regression that produces non-finite.
-	if (!std::isfinite(result.slide_x))     result.slide_x = 0.0;
-	if (!std::isfinite(result.slide_y))     result.slide_y = 0.0;
-	if (!std::isfinite(result.scale) || result.scale <= 0.0) result.scale = 1.0;
-	if (!std::isfinite(result.time_offset)) result.time_offset = 0.0;
-	if (!std::isfinite(result.split_r_x)) result.split_r_x = 0.0;
-	if (!std::isfinite(result.split_r_y)) result.split_r_y = 0.0;
-	if (!std::isfinite(result.split_g_x)) result.split_g_x = 0.0;
-	if (!std::isfinite(result.split_g_y)) result.split_g_y = 0.0;
-	if (!std::isfinite(result.split_b_x)) result.split_b_x = 0.0;
-	if (!std::isfinite(result.split_b_y)) result.split_b_y = 0.0;
-
-	// Slide Direction + Spread: when Direction != 0, project the slide
-	// vector onto the direction axis and shrink the perpendicular component
-	// by Spread%.
-	if (slide_direction > 0.0 && slide_direction < 360.0) {
-		const double pi = 3.14159265358979323846;
-		double dir_rad = slide_direction * (pi / 180.0);
-		double dx = std::cos(dir_rad);
-		double dy = std::sin(dir_rad);
-		double along = result.slide_x * dx + result.slide_y * dy;
-		double perp_x = result.slide_x - along * dx;
-		double perp_y = result.slide_y - along * dy;
-		double spread = slide_spread / 100.0;
-		result.slide_x = along * dx + perp_x * spread;
-		result.slide_y = along * dy + perp_y * spread;
-	}
+	GuardOutput(result);
+	const SlideShape slide_shape = { slide_direction, slide_spread, slide_tendency };
+	ShapeSlide(result, slide_shape);
 
 	// Time Direction popup clamp.
 	if (time_direction == TIME_DIR_FORWARD_ONLY  && result.time_offset < 0.0) result.time_offset = -result.time_offset;
 	if (time_direction == TIME_DIR_BACKWARD_ONLY && result.time_offset > 0.0) result.time_offset = -result.time_offset;
-
-	// Slide Tendency: 0 = linear (no change), higher = bias slide magnitude
-	// toward extremes (gives snappy pops vs gentle drift). Applied as a power
-	// curve on the normalized magnitude — exponent shrinks from 1.0 → 0.5
-	// across the [0..100] tendency range.
-	if (slide_tendency > 0.0) {
-		const double SLIDE_MAX = 500.0;	// matches MAX_SLIDE_PIXELS in JitterEngine.cpp
-		double exp_pow = 1.0 - (slide_tendency / 100.0) * 0.5;	// 1.0 → 0.5
-		auto bias = [&](double v) -> double {
-			double mag = std::fabs(v) / SLIDE_MAX;
-			if (mag <= 0.0) return 0.0;
-			double shaped = std::pow(mag, exp_pow);
-			return (v >= 0.0 ? 1.0 : -1.0) * shaped * SLIDE_MAX;
-		};
-		result.slide_x = bias(result.slide_x);
-		result.slide_y = bias(result.slide_y);
-	}
 
 	// Stash for SmartRender.
 	JitterPreRenderData *pdata = new (std::nothrow) JitterPreRenderData;
@@ -888,6 +958,12 @@ SmartPreRender(PF_InData *in_data, PF_OutData *out_data, PF_PreRenderExtra *extr
 	pdata->slide_border        = slide_border;
 	pdata->color_colorize      = color_colorize;
 	pdata->show_twitch_only    = show_twitch_only;
+	pdata->cfg                 = cfg;
+	pdata->t_sec               = t_sec;
+	pdata->frame_sec           = in_data->time_scale > 0
+		? std::fabs(static_cast<double>(in_data->time_step)) / in_data->time_scale : 0.0;
+	pdata->slide_motion_blur   = std::isfinite(slide_motion_blur) ? slide_motion_blur : 0.0;
+	pdata->scale_motion_blur   = std::isfinite(scale_motion_blur) ? scale_motion_blur : 0.0;
 	extra->output->pre_render_data            = pdata;
 	extra->output->delete_pre_render_data_func = DeleteJitterPreRenderData;
 
@@ -1039,27 +1115,78 @@ SmartRender(PF_InData *in_data, PF_OutData *out_data, PF_SmartRenderExtra *extra
 	// area stays transparent, exactly as before). Any other mode inverse-maps
 	// every dst pixel so the exposed area is filled from the image itself.
 	const A_long border = pdata->slide_border;
+
+	// Slide/Scale Motion Blur: re-evaluate the engine across a shutter
+	// centred on this frame (100 = one full frame) and average the transforms.
+	// Sample count follows how far the image actually travels, so a still
+	// moment costs nothing and a fast snap gets a smooth streak.
+	TransformInfo *tinfo = new (std::nothrow) TransformInfo;
+	if (!tinfo) return PF_Err_OUT_OF_MEMORY;
+	struct TInfoGuard { TransformInfo *p; ~TInfoGuard() { delete p; } } tinfo_guard{tinfo};
+	tinfo->src    = input_worldP;
+	tinfo->border = border;
+	tinfo->n      = 1;
+	tinfo->s[0]   = { 1.0 / a, 1.0 / d, tx, ty };
+	{
+		const double slide_shutter = pdata->frame_sec * std::min(std::max(pdata->slide_motion_blur, 0.0), 100.0) / 100.0;
+		const double scale_shutter = pdata->frame_sec * std::min(std::max(pdata->scale_motion_blur, 0.0), 100.0) / 100.0;
+		if (slide_shutter > 0.0 || scale_shutter > 0.0) {
+			const SlideShape shape = { pdata->slide_direction_deg, pdata->slide_spread_pct, pdata->slide_tendency_pct };
+			auto at = [&](double u, double &sx, double &sy, double &sc) {
+				sx = v.slide_x;  sy = v.slide_y;  sc = v.scale;
+				if (slide_shutter > 0.0) {
+					jitter::Output o = jitter::Evaluate(pdata->cfg, pdata->t_sec + u * slide_shutter);
+					GuardOutput(o);
+					ShapeSlide(o, shape);
+					sx = o.slide_x;  sy = o.slide_y;
+				}
+				if (scale_shutter > 0.0) {
+					jitter::Output o = jitter::Evaluate(pdata->cfg, pdata->t_sec + u * scale_shutter);
+					GuardOutput(o);
+					sc = o.scale;
+				}
+			};
+			// Path length across the shutter, in output pixels. Scale moves the
+			// far corner the most, so weigh its change by that distance.
+			const double reach = std::hypot(std::max(cx, input_worldP->width  - cx),
+			                                std::max(cy, input_worldP->height - cy));
+			const int PROBES = 8;
+			double path = 0.0, px = 0, py = 0, ps = 1;
+			for (int k = 0; k <= PROBES; k++) {
+				double sx, sy, sc;
+				at(-0.5 + double(k) / PROBES, sx, sy, sc);
+				if (k > 0) path += std::hypot(sx - px, sy - py) + std::fabs(sc - ps) * reach;
+				px = sx;  py = sy;  ps = sc;
+			}
+			if (path >= 0.5 && std::isfinite(path)) {
+				int n = static_cast<int>(std::ceil(path / 2.0)) + 1;
+				if (n < 2) n = 2;
+				if (n > MB_MAX_SAMPLES) n = MB_MAX_SAMPLES;
+				for (int i = 0; i < n; i++) {
+					double sx, sy, sc;
+					at((i + 0.5) / n - 0.5, sx, sy, sc);
+					tinfo->s[i] = { 1.0 / sc, 1.0 / sc, sx + cx * (1.0 - sc), sy + cy * (1.0 - sc) };
+				}
+				tinfo->n = n;
+			}
+			JLog("Render: motion blur path=%.2fpx samples=%d", path, tinfo->n);
+		}
+	}
+
 	auto transform_into = [&](PF_EffectWorld *dst) -> PF_Err {
-		if (border == BORDER_OFF) {
+		if (border == BORDER_OFF && tinfo->n == 1) {
 			return (*in_data->utils->transform_world)(
 				in_data->effect_ref, in_data->quality, PF_MF_Alpha_STRAIGHT, in_data->field,
 				input_worldP, &comp_mode, NULL, &m, 1, TRUE,
 				&dst->extent_hint, dst);
 		}
-		TransformInfo tinfo;
-		tinfo.src    = input_worldP;
-		tinfo.inv_a  = 1.0 / a;
-		tinfo.inv_d  = 1.0 / d;
-		tinfo.tx     = tx;
-		tinfo.ty     = ty;
-		tinfo.border = border;
-		// src == dst: the pixel function ignores `in` and reads tinfo.src.
+		// src == dst: the pixel function ignores `in` and reads tinfo->src.
 		if (deep) {
 			return suites.Iterate16Suite2()->iterate(
-				in_data, 0, dst->height, dst, NULL, &tinfo, TransformPixel16, dst);
+				in_data, 0, dst->height, dst, NULL, tinfo, TransformPixel16, dst);
 		}
 		return suites.Iterate8Suite2()->iterate(
-			in_data, 0, dst->height, dst, NULL, &tinfo, TransformPixel8, dst);
+			in_data, 0, dst->height, dst, NULL, tinfo, TransformPixel8, dst);
 	};
 
 	bool needs_split = (std::fabs(v.split_r_x) >= 0.5) || (std::fabs(v.split_r_y) >= 0.5) ||

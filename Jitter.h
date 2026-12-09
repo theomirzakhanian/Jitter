@@ -53,7 +53,7 @@
 
 /* Jitter release version; legacy parameter disk IDs stay unchanged. */
 #define	MAJOR_VERSION	1
-#define	MINOR_VERSION	3
+#define	MINOR_VERSION	4
 #define	BUG_VERSION		0
 #define	STAGE_VERSION	PF_Stage_RELEASE
 #define	BUILD_VERSION	0
@@ -132,7 +132,7 @@ enum {
 	JITTER_INPUT = 0,
 
 	AMOUNT_PARAM,
-	SPEED_PARAM,	// Twitch has a master Speed slider at disk ID 1; we declare it for save/load compat (engine currently ignores)
+	SPEED_PARAM,	// Master Speed, disk ID 1: percent multiplier on every operator's Twitches/sec
 
 	/* Enable group — alphabetical: Blur, Color, Light, Scale, Slide, Time */
 	ENABLE_GROUP_START,
