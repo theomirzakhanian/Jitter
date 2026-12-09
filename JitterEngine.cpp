@@ -145,12 +145,17 @@ Output Evaluate(const Config& cfg, double t) {
 	out.blur = 0.0;
 
 	double master_amount = cfg.master.amount / 100.0;
+	// Master Speed scales every operator's event rate. Like the original,
+	// Speed 0 (or a non-finite value from an expression) gates the engine off.
+	const double master_speed = cfg.master.speed / 100.0;
+	if (!(master_speed > 0.0) || !std::isfinite(master_speed)) return out;
 
 	auto evalOp = [&](const OperatorParams& op, uint32_t op_id, uint32_t ch) -> double {
 		if (!op.enabled) return 0.0;
 		if (op.amount <= 0.0) return 0.0;
 		if (op.twitches_per_sec <= 0.0) return 0.0;
-		double v = evaluateChannel(cfg.master, op.seed, op_id, ch, op.twitches_per_sec, t);
+		double v = evaluateChannel(cfg.master, op.seed, op_id, ch,
+		                           op.twitches_per_sec * master_speed, t);
 		return v * (op.amount / 100.0) * master_amount;
 	};
 

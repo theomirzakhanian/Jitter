@@ -42,6 +42,8 @@ struct MasterParams {
 	double		ease_out;		// 0..100, curve shape near event end
 	double		randomize_min;	// 0..100, lower bound on random magnitude (0 = full range, 100 = max only)
 	uint32_t	seed;			// 0..10000, master seed combined with each op seed
+	double		speed = 100.0;	// 0..500 percent, multiplies every operator's
+	                          	// Twitches/sec. 100 = 1x; 0 stops all twitching.
 };
 
 // Full config: master + six operators (matches Twitch's UI).
